@@ -141,6 +141,11 @@ null | true | object
 
 デフォルト bucket は `{project}.firebasestorage.app` 形式。default IAM 不付与 (詳細: 実装上の注意事項)。
 
+object 形式で以下を指定可能:
+
+- `buckets`: 追加バケットのリスト (各バケットに `iams` 指定可能)
+- `firestore_backup`: Firestore バックアップバケット (autoclass + 7 年 lifecycle + export IAM 自動設定)
+
 ### hosting
 null | true | object
 
@@ -183,6 +188,16 @@ null | true | object
 ### eventarc
 null | true | object
 
+### users
+list(object) | []
+
+詳細は「Users」セクション参照。
+
+### service_accounts
+list(object) | []
+
+詳細は「Service Accounts」セクション参照。
+
 ---
 
 ## API 自動判定
@@ -214,21 +229,41 @@ sqladmin.googleapis.com
 
 ---
 
-## Console Access
+## Users
 
-### console_editors
+### users
 
-Editor 権限。
+list(object)
 
-### console_viewers
+Project IAM メンバー。
 
-Viewer 権限。
+- `email`: ユーザーメールアドレス (必須)
+- `role`: `viewer` | `editor` | `owner` (デフォルト: `viewer`)
+- `deploy`: `true` にすると Cloud Functions / Artifact Registry デプロイ権限を自動付与 (デフォルト: `false`)
+
+旧来の `console_editors` / `console_viewers` 分離は廃止し、`users` に統合。role は member の属性として持たせ、`deploy` フラグでデプロイ用権限の自動付与も一元管理する。
 
 ---
 
 ## Service Accounts
 
 追加 Service Account を作成可能。
+
+### `type = "deploy"` パターン
+
+`args` フラグで必要な IAM ロールを自動付与する:
+
+| args | 自動付与 role |
+|---|---|
+| `hosting` | `roles/firebasehosting.admin` |
+| `functions` | `roles/cloudfunctions.admin`, `roles/iam.serviceAccountUser`, `roles/artifactregistry.admin` |
+| `firestore` | `roles/datastore.indexAdmin`, `roles/firebaserules.admin` |
+| `storage` | `roles/firebasestorage.viewer`, `roles/storage.objectAdmin`, `roles/storage.admin` |
+| `scheduler` | `roles/cloudscheduler.admin` |
+| `tasks` | `roles/cloudtasks.queueAdmin` |
+| `blocking` | `roles/firebaseauth.admin` |
+
+追加で `roles` に任意のカスタムロールを指定可能。
 
 ---
 
@@ -241,6 +276,9 @@ Viewer 権限。
 - hosting_site_id
 - app_hosting_name
 - service_account_emails
+- user_members
+- user_roles
+- service_account_roles
 
 ---
 
