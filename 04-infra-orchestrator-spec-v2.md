@@ -202,7 +202,9 @@ payload 例:
 }
 ```
 
-`environment` が指定されない場合は、settings.yml 内の全 environment を対象にする。
+`environment` は **必須**。1 Run = 1 (service, env) を原則とし、Project Repository 側の GitHub Actions トリガー (branch 名 / workflow input 等) で env を決定する。
+
+複数 env を同時に provisioning する場合は env ごとに別 dispatch を発火する。「全 env 一括 apply」は行わない。
 
 ---
 
@@ -229,49 +231,78 @@ payload 例:
 Workspace 名:
 
 ```text
-project-factory
+project-factory-{service}
 ```
 
-または将来の分離を考慮して:
+例:
 
 ```text
-project-factory-{scope}
+project-factory-myservice
 ```
 
-初期実装では単一 Workspace でよい。
+各 service ごとに分離する。
+
+理由:
+
+- 複数 service の同時 dispatch でも State が衝突しない
+- service 単位で plan/apply のスコープが限定される
+- 1 つの service の Project 追加が他 service の State に影響しない
+- 各 Workspace は当該 service の全 environment (dev/stg/prd) を保持する
 
 ---
 
 ### Project Factory Variables
 
-設定する Terraform Variables:
+各 `project-factory-{service}` Workspace の state は、当該 service のうち **provisioning 済みの environment ぶんを累積保持** する。
+
+各 Run は **1 つの env のみ** を対象とする。Action は既存 `environments` Variable を fetch し、対象 env を 1 entry merge した上で push し直す (read-modify-write)。
+
+並行 dispatch (同一 service の dev / stg を同時 merge 等) の race condition は、TFC API の Variable 更新で etag (optimistic concurrency) を使い検出する。
+
+Terraform root module 側は `for_each = var.environments` で entry を展開し、Run のたびに 1 entry を add/update する形になる。
+
+設定する Terraform Variables (例):
 
 ```text
-bootstrap_project_id
+service
+environments
 parent
-services
-terraform_service_account_config
-terraform_project_roles
-workload_identity
+bootstrap_project_id
+workload_identity_pool_id
+workload_identity_provider_id
 ```
 
-`services` は Project Repository の `settings.yml` と Billing Account Registry を解決した結果から生成する。
+`environments` は Project Repository の `settings.yml` と Billing Account Registry を解決した結果から生成する。
 
 例:
 
 ```json
 {
-  "{service}": {
-    "environments": {
-      "prd": {
-        "project_id": "{service}-prd-001",
-        "billing_account_id": "XXXXXX-XXXXXX-XXXXXX",
-        "terraform_service_account_id": "terraform-{service}-prd"
-      }
+  "service": "{service}",
+  "environments": {
+    "prd": {
+      "project_id": "{service}-prd-001",
+      "billing_account_id": "XXXXXX-XXXXXX-XXXXXX",
+      "terraform_service_account_id": "terraform-{service}-prd",
+      "tfc_workspace_name": "{service}-prd"
+    },
+    "stg": {
+      "project_id": "{service}-stg-001",
+      "billing_account_id": "XXXXXX-XXXXXX-XXXXXX",
+      "terraform_service_account_id": "terraform-{service}-stg",
+      "tfc_workspace_name": "{service}-stg"
+    },
+    "dev": {
+      "project_id": "{service}-dev-001",
+      "billing_account_id": "YYYYYY-YYYYYY-YYYYYY",
+      "terraform_service_account_id": "terraform-{service}-dev",
+      "tfc_workspace_name": "{service}-dev"
     }
   }
 }
 ```
+
+`tfc_workspace_name` は Workflow B が使用する Firebase Platform Workspace 名 (`{service}-{env}`)。Project Factory module はこの値を使って当該 Workspace 単位の直接 WIF binding を作成する。
 
 ---
 
@@ -338,25 +369,38 @@ planned_and_finished
 
 ### トリガー
 
-Workflow A からの `repository_dispatch`。
+Workflow A からの `workflow_call` または `workflow_dispatch`。
 
-event type 例:
+Workflow A と同一 `infra-orchestrator` リポジトリに存在するため `repository_dispatch` は使わない。
 
-```text
-firebase_platform_requested
-```
+選択基準:
 
-payload 例:
+- `workflow_call`: A → B を同期的に連結したい場合 (初期実装の推奨)
+- `workflow_dispatch`: B を独立にも起動可能にしたい場合 (例: Firebase 設定のみの再適用)
 
-```json
-{
-  "repository": "{owner}/{repository}",
-  "ref": "main",
-  "settings_path": "terraform/settings.yml",
-  "service": "{service}",
-  "environment": "prd",
-  "project_factory_workspace": "project-factory"
-}
+inputs 例:
+
+```yaml
+inputs:
+  repository:
+    type: string
+    required: true
+  ref:
+    type: string
+    required: true
+  settings_path:
+    type: string
+    required: true
+  service:
+    type: string
+    required: true
+  environment:
+    type: string
+    required: true
+  project_factory_workspace:
+    type: string
+    required: true
+    # 例: project-factory-{service}
 ```
 
 ---
@@ -517,20 +561,34 @@ sensitive な値は Terraform Cloud 側で sensitive variable として扱う。
 
 ## Apply 方針
 
-初期案:
+### Workflow A (project-factory)
+
+全環境で **auto-apply**。
+
+理由:
+
+- Project 作成・SA 作成・IAM 設定は冪等で低リスク
+- 人手承認を挟むと polling timeout に到達しうる
+- Workflow A → polling → Workflow B 起動のチェーンを遅延なく繋ぐ必要がある
+
+### Workflow B (firebase-platform)
+
+環境別に承認ポリシーを分ける。
 
 ```text
-dev:
-  auto apply allowed
-
-stg:
-  manual apply recommended
-
-prd:
-  manual apply required
+dev: auto apply
+stg: manual apply recommended
+prd: manual apply required
 ```
 
-ただし初期実装では、すべて plan までにして、apply は Terraform Cloud 側の承認に寄せてもよい。
+apply 制御は Terraform Cloud Workspace の auto-apply 設定または Sentinel ポリシーで行う。
+
+Workflow B の polling 振る舞い:
+
+- `dev`: `applied` まで待機
+- `stg` / `prd`: `planned` (plan 完了) で成功扱いとし、apply は Terraform Cloud UI での手動承認に委ねる
+
+これにより manual apply 環境でも GitHub Actions の timeout に到達しない。
 
 ---
 

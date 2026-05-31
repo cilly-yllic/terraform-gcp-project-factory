@@ -17,6 +17,16 @@
 
 ---
 
+## 位置づけ
+
+本 script は `terraform-gcp-project-factory` 公開モジュールの repository 内に **reference implementation** として同梱する。
+
+- モジュール本体 (Terraform HCL) と script はレイヤが異なるが、利用者が同じ repository から両方を取得できる方が初期セットアップが楽になるため同居させる
+- script は組織固有値 (TFC org name / Billing Account ID / Org or Folder ID 等) を `.env` から受け取るため、そのままでも fork して改変しても利用できる
+- 利用者は自身の `infra-bootstrap` Project と SA を構築するために本 script を一度実行し、以降の運用は Terraform Cloud + 公開モジュールで行う
+
+---
+
 ## この工程の責務
 
 この工程で扱う責務は以下に限定する。
@@ -412,16 +422,20 @@ terraform-project-factory@{infra-bootstrap}.iam.gserviceaccount.com
 
 `terraform-project-factory` は後続の `terraform-gcp-project-factory` module を実行するための親 Service Account。
 
-初期案として以下を付与する。
+設計方針:
+
+- サービス用 SA (`terraform-{service}-{env}`) は `infra-bootstrap` Project 配下に作成する。よって SA 管理権限は Org/Folder ではなく `infra-bootstrap` Project に限定できる
+- 各 SA への Terraform Cloud からの impersonation は **直接 WIF** で行う。よって `roles/iam.serviceAccountTokenCreator` (二段 impersonation 用) は付与しない
+- API 有効化はサービス用 SA (`terraform-{service}-{env}`) が `terraform-google-firebase-project-platform` 実行時に行う。よって `terraform-project-factory` に Org/Folder 全体の `serviceUsageAdmin` は不要
 
 ### Organization または Folder
 
 ```text
 roles/resourcemanager.projectCreator
 roles/resourcemanager.projectIamAdmin
-roles/iam.serviceAccountAdmin
-roles/serviceusage.serviceUsageAdmin
 ```
+
+`projectIamAdmin` は、新規作成したサービス Project に対し `terraform-{service}-{env}` への IAM 付与を行うために必要。
 
 ### Billing Account
 
@@ -433,12 +447,61 @@ roles/billing.user
 
 ```text
 roles/iam.serviceAccountAdmin
-roles/iam.serviceAccountTokenCreator
-roles/serviceusage.serviceUsageAdmin
 roles/iam.workloadIdentityPoolAdmin
 ```
 
+- `iam.serviceAccountAdmin`: `terraform-{service}-{env}` を `infra-bootstrap` 配下に作成・管理するために必要
+- `iam.workloadIdentityPoolAdmin`: `terraform-gcp-project-factory` module が各 SA に対する Workspace 単位の `workloadIdentityUser` binding を作成するために必要
+
 実装時には role 付与箇所を明確に分けること。
+
+---
+
+## 意図的に付与しない role と例外条件
+
+設計判断により下記 2 つの role を `terraform-project-factory` には **付与しない**。実装段階で問題が顕在化した場合は、下記の判断基準に従って再付与する。
+
+### `roles/iam.serviceAccountTokenCreator`
+
+**意図 (なぜ付与しないか):**
+
+- TFC → 各 SA への impersonation は **直接 WIF** で行う方針 (決定 2)。二段 impersonation を採用しない
+- TFC は `terraform-project-factory` および `terraform-{service}-{env}` の双方に WIF で直接認証するため、`terraform-project-factory` が他 SA の token を生成する経路はアーキテクチャ上存在しない
+- 不要な権限を残すと「将来うっかり二段 impersonation 経路が紛れ込む」リスクがあるため、明示的に外す
+
+**再付与が必要になる条件:**
+
+- 直接 WIF が利用できない事情が発生し、二段 impersonation 方式に切り替える場合
+- Terraform code 内で `google_service_account_access_token` data source 経由の impersonation が必要になった場合
+- 上記いずれもアーキテクチャ判断の変更を伴うため、安易な追加ではなく設計レビュー必須
+
+**再付与時のスコープ:**
+
+- 二段 impersonation 採用時: `terraform-project-factory` SA に対し infra-bootstrap Project レベル (`terraform-{service}-{env}` SA を対象 SA とする条件付き binding)
+
+---
+
+### `roles/serviceusage.serviceUsageAdmin`
+
+**意図 (なぜ付与しないか):**
+
+- `terraform-gcp-project-factory` module は **API 有効化を行わない** 方針 (spec 02 で確定)
+- API 有効化はサービス Project 側で `terraform-{service}-{env}` SA が `terraform-google-firebase-project-platform` 実行時に行う (spec 02 の Project レベル IAM に `roles/serviceusage.serviceUsageAdmin` を残してある)
+- bootstrap script が `infra-bootstrap` Project に必要 API を全て enable 済みなので、運用中に `terraform-project-factory` が追加で API を有効化する場面は想定していない
+- 二重管理 (Project Factory 側と Firebase Platform 側で API を別々に enable する状態) を避けたい
+
+**再付与が必要になる条件:**
+
+- `google_project.billing_account` 設定 (Billing Account 紐付け) でサービス Project 側の `cloudbilling.googleapis.com` 有効化が必要だと実装段階で判明した場合 (要検証)
+- `terraform-gcp-project-factory` module が `google_project_service` を扱う設計に変更された場合 (例: サービス Project 作成直後に最低限の API を Project Factory 段階で有効化したくなった等)。これは現方針からの逸脱を伴うため要決定
+- bootstrap 完了後に `infra-bootstrap` 自身で追加 API を有効化する必要が出た場合 (例: 新機能の前提となる API が登場した等)
+
+**再付与時の最小スコープ:**
+
+- サービス Project (新規作成プロジェクト) で必要 → **Org/Folder レベル** (新規 Project にも効かせる必要があるため)
+- `infra-bootstrap` のみで必要 → **infra-bootstrap Project レベルのみ**
+
+実運用までは付与しないで進め、問題が顕在化した時点で **最小スコープで** 戻すこと。
 
 ---
 
@@ -508,7 +571,7 @@ assertion.terraform_organization_name == "{TFC_ORGANIZATION_NAME}"
 
 ## Service Account impersonation 許可
 
-Terraform Cloud Organization から `terraform-project-factory` を impersonate できるようにする。
+Terraform Cloud Organization から `terraform-project-factory` を impersonate できるようにする (組織レベル binding)。
 
 付与ロール:
 
@@ -525,6 +588,11 @@ terraform-project-factory@{infra-bootstrap}.iam.gserviceaccount.com
 principalSet は `TFC_ORGANIZATION_NAME` に対応する attribute を使う。
 
 Workspace 単位制限はこの bootstrap script では扱わない。
+
+理由:
+
+- `terraform-project-factory` は infra-orchestrator が複数の `project-factory-{service}` Workspace から共通で利用するため、組織レベル binding が運用上シンプル
+- 各 `terraform-{service}-{env}` SA は Workspace 単位の直接 WIF binding を持つ。これは `terraform-gcp-project-factory` module が module 実行時に作成する責務とする (bootstrap 時点では当該 SA も Workspace も存在しないため)
 
 ---
 

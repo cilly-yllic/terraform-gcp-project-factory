@@ -26,6 +26,17 @@ Terraform Registry:
 
 ---
 
+## Repository 構成方針
+
+本 repository は 2 つの要素を同居させる:
+
+- **Module 本体** (`main.tf`, `variables.tf`, `outputs.tf`, `modules/` 等): 公開 Terraform Registry Module
+- **Bootstrap reference implementation** (`Makefile`, `scripts/`, `docs/bootstrap.md`): `infra-bootstrap` Project / `terraform-project-factory` SA / WIF Pool & Provider を立ち上げる Makefile + bash スクリプト (詳細は spec 01)
+
+bootstrap script はモジュール利用前の前提条件を構築するための reference であり、利用者は自組織で改変・流用してよい。
+
+---
+
 ## 責務
 
 この Module が扱う責務。
@@ -89,12 +100,14 @@ Workload Identity Provider
 module "project_factory" {
   source = "{namespace}/gcp-project-factory/google"
 
-  project_id = "example-prd-001"
+  project_id   = "example-prd-001"
   project_name = "Example Production"
 
-  billing_account_id = "XXXXXX-XXXXXX-XXXXXX"
-
+  billing_account_id           = "XXXXXX-XXXXXX-XXXXXX"
   terraform_service_account_id = "terraform-example-prd"
+
+  # この SA を直接 WIF で impersonate する TFC Workspace 名
+  tfc_workspace_name = "example-prd"
 
   labels = {
     env     = "prd"
@@ -102,6 +115,8 @@ module "project_factory" {
   }
 }
 ```
+
+`terraform_service_account_id` の SA は `infra-bootstrap` Project 配下に作成され、`tfc_workspace_name` で指定した Terraform Cloud Workspace から直接 WIF で impersonate される。
 
 ---
 
@@ -122,8 +137,17 @@ terraform-example-prd
 ### Service Account Email
 
 ```text
-terraform-example-prd@example-prd-001.iam.gserviceaccount.com
+terraform-example-prd@infra-bootstrap.iam.gserviceaccount.com
 ```
+
+Service Account 自体は `infra-bootstrap` Project 配下に作成する。
+
+理由:
+
+- サービス Project の API 有効化に依存せず SA を準備できる
+- 全 Terraform SA を 1 か所に集約することで管理が単純化される
+- サービス Project は admin SA を持たない素の状態に保てる
+- `terraform-project-factory` の `iam.serviceAccountAdmin` 権限を `infra-bootstrap` Project 内に限定できる (Org/Folder 全体に与える必要がない)
 
 ---
 
@@ -313,6 +337,28 @@ terraform-cloud
 
 ---
 
+### tfc_workspace_name
+
+```hcl
+tfc_workspace_name = string
+```
+
+必須。
+
+`terraform-{service}-{env}` を直接 WIF で impersonate する Terraform Cloud Workspace 名。
+
+例:
+
+```text
+{service}-prd
+```
+
+この値は principalSet attribute `terraform_workspace` の値として binding に埋め込まれ、当該 Workspace 以外からは impersonation 不可となる。
+
+組織レベル binding は `terraform-project-factory` (bootstrap で作成) のみに適用する。`terraform-{service}-{env}` 側は Workspace 単位の最小権限とする。
+
+---
+
 ## 作成リソース
 
 ### google_project
@@ -353,7 +399,7 @@ terraform-example-prd
 
 ### Project レベル
 
-Terraform Service Account に以下を付与する。
+`terraform-{service}-{env}` に対し、サービス Project レベルで以下を付与する。
 
 初期案:
 
@@ -363,31 +409,41 @@ roles/serviceusage.serviceUsageAdmin
 roles/iam.serviceAccountAdmin
 ```
 
+これらは本 Module が最低限付与する base ロール。
+
+Firebase 系の詳細ロール (`roles/firebase.admin`, `roles/datastore.owner`, `roles/storage.admin`, `roles/firebasehosting.admin`, `roles/secretmanager.admin` 等) は `terraform-google-firebase-project-platform` 側が `projectIamAdmin` 経由で self-grant する。
+
+本 Module は Firebase 機能の詳細を知らないため、Firebase 固有ロールはここでは付与しない。
+
 ---
 
 ### Impersonation
 
-Workload Identity Federation を利用する。
+Terraform Cloud Workspace `{tfc_workspace_name}` から `terraform-{service}-{env}` を **直接 WIF** で impersonate できるようにする。
 
-対象:
-
-```text
-terraform-project-factory
-```
-
-が
-
-```text
-terraform-{service}-{env}
-```
-
-を impersonate できること。
+二段 impersonation (`serviceAccountTokenCreator` 経由) は使わない。
 
 付与ロール:
 
 ```text
-roles/iam.serviceAccountTokenCreator
+roles/iam.workloadIdentityUser
 ```
+
+対象 SA:
+
+```text
+terraform-{service}-{env}@{bootstrap_project_id}.iam.gserviceaccount.com
+```
+
+principal:
+
+```text
+principalSet://iam.googleapis.com/projects/{bootstrap_project_number}/locations/global/workloadIdentityPools/{workload_identity_pool_id}/attribute.terraform_workspace/{tfc_workspace_name}
+```
+
+`bootstrap_project_number` は `data "google_project"` で `bootstrap_project_id` から解決する。
+
+bootstrap script で作成済みの WIF Pool / Provider はそのまま再利用し、本 Module は SA 単位の `workloadIdentityUser` binding のみを追加する。
 
 ---
 
@@ -435,15 +491,24 @@ terraform-gcp-project-factory/
 ├── versions.tf
 ├── locals.tf
 ├── README.md
+├── Makefile                      # bootstrap reference impl (spec 01)
+├── scripts/                      # bootstrap reference impl (spec 01)
+│   ├── bootstrap.sh
+│   └── bootstrap.example.env
+├── docs/
+│   └── bootstrap.md              # bootstrap reference impl (spec 01)
 ├── examples/
 │   ├── minimal/
 │   └── complete/
 └── modules/
     ├── project/
     ├── service-account/
-    ├── iam/
-    └── api-enable/
+    └── iam/
 ```
+
+`Makefile` / `scripts/` / `docs/bootstrap.md` は spec 01 で定義する bootstrap reference implementation。Module 本体は root の `*.tf` 群と `modules/` 配下。
+
+`modules/api-enable/` は持たない。API 有効化は `terraform-google-firebase-project-platform` 側の責務。
 
 ---
 

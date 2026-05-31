@@ -114,13 +114,34 @@ environments:
     project_id: {service}-prd-001
     billing_account_key: {service}-main
 
+    firebase_platform:
+      firebase: true
+      firestore:
+        location: asia-northeast1
+      storage: true
+      hosting: true
+      secret_manager: true
+
   stg:
     project_id: {service}-stg-001
     billing_account_key: {service}-main
 
+    firebase_platform:
+      firebase: true
+      firestore:
+        location: asia-northeast1
+      storage: true
+
   dev:
     project_id: {service}-dev-001
     billing_account_key: {service}-dev
+
+    firebase_platform:
+      firebase: true
+      firestore:
+        location: asia-northeast1
+      storage: true
+      hosting: true
 
 開発者はこの設定のみ編集する。
 
@@ -143,19 +164,20 @@ project-factory実行
 
 repository_dispatch
 → settings.yml取得
-→ Workspace作成・更新
+→ project-factory-{service} Workspace作成・更新
 → terraform-gcp-project-factory plan
-→ terraform-gcp-project-factory apply
+→ terraform-gcp-project-factory apply (auto-apply)
 → Polling
 → Applied確認
-→ Workflow B dispatch
+→ Workflow B 起動 (workflow_call または workflow_dispatch)
 
 責務:
 
-- Workspace管理
+- service ごとの project-factory-{service} Workspace 管理
 - Project作成
-- Terraform SA作成
-- IAM設定
+- terraform-{service}-{env} SA 作成 (infra-bootstrap 配下)
+- サービス Project IAM 設定
+- Workspace 単位の直接 WIF binding 作成
 
 ---
 
@@ -164,20 +186,22 @@ repository_dispatch
 firebase-platform実行
 
 Workflow A
-→ repository_dispatch
+→ workflow_call または workflow_dispatch
 → project-factory outputs取得
-→ Workspace作成・更新
+→ {service}-{env} Workspace作成・更新
 → firebase-project-platform plan
-→ firebase-project-platform apply
+→ firebase-project-platform apply (env 別ポリシー)
 
 責務:
 
+- {service}-{env} Workspace 管理
 - Firebase設定
 - Firestore
 - Hosting
 - Storage
 - Secret Manager
 - その他Firebase機能
+- 必要 API の自動有効化
 
 ---
 
