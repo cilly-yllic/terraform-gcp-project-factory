@@ -35,7 +35,6 @@ REQUIRED_VARS=(
 ###############################################################################
 
 info()  { echo "[INFO]  $*"; }
-warn()  { echo "[WARN]  $*" >&2; }
 error() { echo "[ERROR] $*" >&2; exit 1; }
 
 ###############################################################################
@@ -149,7 +148,6 @@ run_check() {
   check_gcloud_auth
   check_required_vars
   check_org_folder
-
   check_billing_account
 
   info "Checking Project ${BOOTSTRAP_PROJECT_ID}..."
@@ -429,6 +427,10 @@ run_print_env() {
   check_commands
   check_gcloud_auth
   check_required_vars
+
+  if ! project_exists; then
+    error "Project ${BOOTSTRAP_PROJECT_ID} does not exist. Run 'make bootstrap' first."
+  fi
 
   print_env
 }
