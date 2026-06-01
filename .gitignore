@@ -1,0 +1,8 @@
+/backups
+.idea
+/.env
+.terraform/
+.terraform.lock.hcl
+
+# actions/dispatch
+actions/dispatch/node_modules/
