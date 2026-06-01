@@ -1,3 +1,5 @@
 /backups
 .idea
 /.env
+.terraform/
+.terraform.lock.hcl
