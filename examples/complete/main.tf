@@ -1,13 +1,19 @@
 module "project_factory" {
   source = "../.."
 
+  # --- Required ---
   project_id                   = "myservice-prd-001"
   project_name                 = "My Service Production"
-  org_id                       = "123456789012"
   billing_account_id           = "XXXXXX-XXXXXX-XXXXXX"
   terraform_service_account_id = "terraform-myservice-prd"
   tfc_workspace_name           = "myservice-prd"
-  deletion_policy              = "PREVENT"
+
+  # --- Project placement (at least one of org_id / folder_id is required) ---
+  org_id    = "123456789012"
+  folder_id = "987654321098" # Takes precedence over org_id when both are set
+
+  # --- Optional ---
+  deletion_policy = "PREVENT"
 
   labels = {
     env     = "prd"

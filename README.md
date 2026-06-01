@@ -28,6 +28,8 @@ Public Terraform Registry: `{namespace}/gcp-project-factory/google`
 - `terraform-project-factory` Service Account
 - Workload Identity Pool & Provider
 
+これらは [bootstrap script](docs/bootstrap.md) で作成できます。詳細は [spec 01 (infra-bootstrap)](01-infra-bootstrap-script-spec-v2.md) を参照してください。
+
 ## Usage
 
 ```hcl
@@ -47,6 +49,13 @@ module "project_factory" {
   }
 }
 ```
+
+## Examples
+
+- [minimal](examples/minimal/) — 必須 input のみのシンプルな例
+- [complete](examples/complete/) — 全 input 指定 + labels / WIF / folder 設定済みの完全な例
+
+<!-- BEGIN_TF_DOCS -->
 
 ## Variables
 
@@ -78,6 +87,8 @@ module "project_factory" {
 | `project_iam_members` | Map of IAM role to member binding for the Terraform SA |
 | `wif_principal` | The Workload Identity Federation principal used for the SA binding |
 
+<!-- END_TF_DOCS -->
+
 ## IAM
 
 Project レベルで以下のロールが Terraform SA に付与される:
@@ -90,6 +101,38 @@ WIF binding: `roles/iam.workloadIdentityUser` が `tfc_workspace_name` 制限つ
 
 > **Note:** WIF principal は `attribute.terraform_workspace` を使用します。Bootstrap の Workload Identity Provider の attribute mapping がこの名前と一致している必要があります。一般的な TFC ドキュメントでは `attribute.terraform_workspace_name` が使われることがありますが、本モジュールは spec に従い `attribute.terraform_workspace` を使用しています。
 
+## 制約事項
+
+- `org_id` と `folder_id` のいずれか一方は必ず指定する必要があります。`folder_id` を指定した場合、`org_id` は無視されます。
+- Service Account は `bootstrap_project_id` (デフォルト `infra-bootstrap`) 配下に作成されます。サービス Project 配下ではありません。
+- API 有効化 (`google_project_service`) はこの Module では行いません。Firebase / GCP サービス機能の API 有効化は [`terraform-google-firebase-project-platform`](https://github.com/MoooDoNE/terraform-google-firebase-project-platform) 側で行います。
+- Terraform Cloud Workspace の作成・変数設定はこの Module では行いません。
+
+## Bootstrap
+
+本モジュールの前提となる `infra-bootstrap` Project / Service Account / WIF を構築するための bootstrap script を同梱しています。
+
+```bash
+# 環境変数ファイルを準備
+cp scripts/bootstrap.example.env .env
+vi .env
+
+# 事前確認
+make bootstrap-check
+
+# リソース作成
+make bootstrap
+```
+
+詳細は [docs/bootstrap.md](docs/bootstrap.md) を参照してください。
+
+## 関連リポジトリ
+
+| Repository | Description |
+|------------|-------------|
+| [terraform-google-firebase-project-platform](https://github.com/MoooDoNE/terraform-google-firebase-project-platform) | Firebase / GCP サービス機能の有効化・設定を行う downstream Module |
+| [terraform-gcp-project-factory (spec 01)](01-infra-bootstrap-script-spec-v2.md) | infra-bootstrap 構築スクリプトの仕様 |
+
 ## ディレクトリ構成
 
 ```
@@ -99,7 +142,15 @@ terraform-gcp-project-factory/
 ├── outputs.tf
 ├── versions.tf
 ├── data.tf
+├── locals.tf
 ├── README.md
+├── LICENSE
+├── Makefile                      # bootstrap reference impl (spec 01)
+├── scripts/                      # bootstrap reference impl (spec 01)
+│   ├── bootstrap.sh
+│   └── bootstrap.example.env
+├── docs/
+│   └── bootstrap.md              # bootstrap reference impl (spec 01)
 ├── examples/
 │   ├── minimal/
 │   └── complete/
@@ -108,3 +159,7 @@ terraform-gcp-project-factory/
     ├── service-account/
     └── iam/
 ```
+
+## License
+
+[Apache 2.0](LICENSE)
